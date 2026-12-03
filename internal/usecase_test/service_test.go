@@ -21,7 +21,7 @@ func (m *mockRepo) CreateRequest(ctx context.Context, urls []string) (int, error
 	return m.createRequestFunc(ctx, urls)
 }
 
-func (m *mockRepo) GetRequestStatus(ctx context.Context, id int) (*domain.DownloadRequest, []domain.FileEntry, error) {
+func (m *mockRepo) GetRequestStatus(ctx context.Context, id int) (*domain.DownloadRequest, []domain.FileInfo, error) {
 	if m.getRequestFunc != nil {
 		if err := m.getRequestFunc(ctx, id); err != nil {
 			return nil, nil, err
@@ -36,7 +36,7 @@ func (m *mockRepo) GetFile(ctx context.Context, requestID int, fileID int) (*dom
 			return nil, err
 		}
 	}
-	return &domain.FileEntry{ID: fileID, RequestID: requestID}, nil
+	return &domain.FileEntry{FileInfo: domain.FileInfo{ID: fileID, RequestID: requestID}}, nil
 }
 
 type mockDownloader struct {
@@ -102,7 +102,7 @@ func TestServiceCreateRequest_InvalidInput(t *testing.T) {
 		URLs:    nil,
 		Timeout: 10 * time.Second,
 	})
-	if !errors.Is(err, usecase.ErrInvalidInput) {
+	if !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput, got %v", err)
 	}
 }

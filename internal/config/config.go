@@ -38,7 +38,7 @@ func getDBURL() string {
 	user := os.Getenv("DB_USER")
 	pass := os.Getenv("DB_PASSWORD")
 	host := getEnv("DB_HOST", "localhost")
-	port := getEnv("DB_PORT", "5432")
+	port := getEnv("DB_PORT", "5433")
 	name := getEnv("DB_NAME", "downloader")
 
 	if user == "" || pass == "" {

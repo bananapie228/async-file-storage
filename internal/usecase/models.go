@@ -25,7 +25,7 @@ type GetRequestOutput struct {
 type FileStatus struct {
 	URL       string
 	FileID    int
-	ErrorCode string
+	ErrorCode *string // nil when the file downloaded successfully
 }
 
 type GetFileOutput struct {

@@ -8,10 +8,15 @@ services:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
       POSTGRES_DB: downloader
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d downloader"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
-      - temporal-network
+      - storage-network
 
   temporal:
     image: temporalio/auto-setup:latest
@@ -24,25 +29,61 @@ services:
       - POSTGRES_PWD=${DB_PASSWORD}
       - POSTGRES_SEEDS=postgres
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     networks:
-      - temporal-network
+      - storage-network
 
   temporal-ui:
     image: temporalio/ui:latest
     environment:
       - TEMPORAL_ADDRESS=temporal:7233
-      - TEMPORAL_CORS_ORIGINS=http://localhost:3000
     ports:
       - "8081:8080"
     depends_on:
       - temporal
     networks:
-      - temporal-network
+      - storage-network
+
+  api:
+    build:
+      context: .
+      args:
+        CMD: api
+    restart: on-failure
+    ports:
+      - "8080:8080"
+    environment:
+      - DB_URL=postgres://${DB_USER}:${DB_PASSWORD}@postgres:5432/downloader?sslmode=disable
+      - TEMPORAL_HOST=temporal:7233
+    depends_on:
+      postgres:
+        condition: service_healthy
+      temporal:
+        condition: service_started
+    networks:
+      - storage-network
+
+  worker:
+    build:
+      context: .
+      args:
+        CMD: worker
+    restart: on-failure
+    environment:
+      - DB_URL=postgres://${DB_USER}:${DB_PASSWORD}@postgres:5432/downloader?sslmode=disable
+      - TEMPORAL_HOST=temporal:7233
+    depends_on:
+      postgres:
+        condition: service_healthy
+      temporal:
+        condition: service_started
+    networks:
+      - storage-network
 
 volumes:
   postgres_data:
 
 networks:
-  temporal-network:
+  storage-network:
     driver: bridge

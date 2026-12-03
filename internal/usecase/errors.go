@@ -1,12 +1,5 @@
 package usecase
 
-import "errors"
-
-var (
-	ErrInvalidInput = errors.New("invalid input")
-	ErrNotFound     = errors.New("not found")
-)
-
 type BusinessError struct {
 	Code string
 	Msg  string

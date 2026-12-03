@@ -12,96 +12,89 @@ import (
 	"async-file-storage/internal/domain"
 )
 
+// maxParallelDownloads caps concurrent HTTP downloads per request.
+const maxParallelDownloads = 3
+
 type Activities struct {
-	// можно сделать переменную приватной, я не увидел где ты ее присваиваешь извне,
-	// а так она может быть изменена в любой момент и это может привести к проблемам,
-	// если кто-то случайно присвоит ей другое значение
-	Repo domain.Storage
+	repo domain.Storage
 }
 
-// download multiple files and save to the DB
-// TODO: этот метод надо отрефакторить, слишком много кода
+func NewActivities(repo domain.Storage) *Activities {
+	return &Activities{repo: repo}
+}
+
+// DownloadFilesActivity downloads urls in parallel and saves each result to the DB.
+// The timeout covers the whole batch: files not finished by then are marked TIMEOUT.
 func (a *Activities) DownloadFilesActivity(ctx context.Context, requestID int, urls []string, timeout time.Duration) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	var (
 		wg      sync.WaitGroup
-		sem     = make(chan struct{}, 3)
+		sem     = make(chan struct{}, maxParallelDownloads)
 		results = make([]string, len(urls))
-		mu      sync.Mutex
-		done    = make([]bool, len(urls))
+		// Each goroutine writes only its own index and we read after wg.Wait, so no mutex is needed.
+		saved = make([]bool, len(urls))
 	)
 
+loop:
 	for i, url := range urls {
-		if ctx.Err() != nil {
-			break
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			break loop // deadline hit while waiting for a slot: start nothing more
 		}
 
 		wg.Add(1)
-		sem <- struct{}{}
-
-		index := i
-		link := url
-
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-
-			if ctx.Err() != nil {
-				return
-			}
-
-			// TODO: надо еще обрабатывать случай, если произойдет таймаут через select и ctx.Done(), чтобы не запускать загрузку, которая уже не нужна
-
-			fmt.Printf("[%d] downloading: %s\n", index, link)
-
-			data, downloadErr := downloadHelper(ctx, link)
-			if downloadErr != nil {
-				downloadErr = mapDownloadError(downloadErr)
-			}
-
-			if dbErr := a.Repo.UpdateFileStatus(ctx, requestID, link, data, downloadErr); dbErr != nil {
-				fmt.Printf("db update error: %v\n", dbErr)
-				return
-			}
-
-			if downloadErr == nil {
-				results[index] = fmt.Sprintf("File %s processed successfully", link)
-			}
-
-			mu.Lock()
-			// TODO: лучше писать defer mu.Unlock() сразу после Lock
-			// если я здесь пропишу panic("something"), у тебя произойдет deadlock, потому что Unlock не вызовется,
-			// а так, даже если будет паника, Unlock все равно вызовется и другие горутины не будут висеть в ожидании разблокировки
-			done[index] = true
-			mu.Unlock() // это в defer
+			saved[i], results[i] = a.downloadOne(ctx, requestID, url)
 		}()
 	}
-
 	wg.Wait()
 
+	// ctx may be past its deadline, so the final writes get their own.
+	statusCtx, cancelStatus := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelStatus()
+
 	if ctx.Err() != nil {
-		statusCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
 		for i, url := range urls {
-			mu.Lock()
-			alreadyDone := done[i]
-			mu.Unlock()
-			if alreadyDone {
-				continue
+			if !saved[i] {
+				_ = a.repo.UpdateFileStatus(statusCtx, requestID, url, nil, errors.New("TIMEOUT"))
 			}
-			_ = a.Repo.UpdateFileStatus(statusCtx, requestID, url, nil, errors.New("TIMEOUT"))
 		}
 	}
 
-	statusCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := a.Repo.UpdateRequestStatus(statusCtx, requestID, domain.StatusDone); err != nil {
+	if err := a.repo.UpdateRequestStatus(statusCtx, requestID, domain.StatusDone); err != nil {
 		return nil, fmt.Errorf("update request status: %w", err)
 	}
-
 	return results, nil
+}
+
+// downloadOne downloads one url and saves the outcome. It reports whether the outcome
+// was saved, and a result message for a successful download.
+func (a *Activities) downloadOne(ctx context.Context, requestID int, url string) (saved bool, result string) {
+	// select may pick a free slot even after the deadline
+	if ctx.Err() != nil {
+		return false, ""
+	}
+
+	fmt.Printf("downloading: %s\n", url)
+
+	data, downloadErr := downloadHelper(ctx, url)
+	if downloadErr != nil {
+		downloadErr = mapDownloadError(downloadErr)
+	}
+
+	if err := a.repo.UpdateFileStatus(ctx, requestID, url, data, downloadErr); err != nil {
+		fmt.Printf("db update error: %v\n", err)
+		return false, ""
+	}
+	if downloadErr != nil {
+		return true, ""
+	}
+	return true, fmt.Sprintf("File %s processed successfully", url)
 }
 
 // actual HTTP request to get the file bytes

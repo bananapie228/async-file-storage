@@ -28,9 +28,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.handleCreate(w, r)
 			return
 		}
-		// TODO: дублируешь METHOD_NOW_ALLOWED, можно переделать writeError
-		// и такие вспомогательные функции можно вынести в отдельный файл helpers/utils
-		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+		writeMethodNotAllowed(w)
 		return
 	}
 
@@ -39,7 +37,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.handleGet(w, r, parts[1])
 			return
 		}
-		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+		writeMethodNotAllowed(w)
 		return
 	}
 
@@ -48,7 +46,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.handleGetFile(w, r, parts[1], parts[3])
 			return
 		}
-		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+		writeMethodNotAllowed(w)
 		return
 	}
 
@@ -102,8 +100,8 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request, idValue stri
 	resp.Files = make([]fileOutcome, 0, len(out.Files))
 	for _, f := range out.Files {
 		item := fileOutcome{URL: f.URL}
-		if f.ErrorCode != "" {
-			item.Error = &errorInfo{Code: f.ErrorCode}
+		if f.ErrorCode != nil {
+			item.Error = &errorInfo{Code: *f.ErrorCode}
 		} else {
 			item.ID = f.FileID
 		}
@@ -138,27 +136,4 @@ func (h *Handler) handleGetFile(w http.ResponseWriter, r *http.Request, requestI
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out.Data)
-}
-
-// TODO: можно функции ниже вынести в отдельный файл
-func writeUsecaseError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, usecase.ErrInvalidInput):
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
-	case errors.Is(err, usecase.ErrNotFound):
-		writeError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
-	default:
-		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error")
-	}
-}
-
-func writeError(w http.ResponseWriter, status int, code string, msg string) {
-	writeJSON(w, status, errorResponse{Error: errorInfo{Code: code, Message: msg}})
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	enc := json.NewEncoder(w)
-	_ = enc.Encode(payload)
 }

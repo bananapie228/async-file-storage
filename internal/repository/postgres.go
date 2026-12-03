@@ -53,25 +53,33 @@ func NewPostgresRepository(dsn string) (*PostgresRepository, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to create files table: %w", err)
 	}
+
+	// Rows written before NULL meant "no error" stored '' for successful files.
+	if _, err = db.Exec(`UPDATE files SET error_msg = NULL WHERE error_msg = ''`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to normalize files.error_msg: %w", err)
+	}
 	return &PostgresRepository{db: db}, nil
 }
 
 // creates a new download request and its file entries.
-func (r *PostgresRepository) CreateRequest(ctx context.Context, urls []string) (int, error) {
+func (r *PostgresRepository) CreateRequest(ctx context.Context, urls []string) (id int, err error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() {
-		// TODO: лучше commit и rollback обрабатывать здесь, если ошибки нет, то вызовется commit, иначе rollback
-		_ = tx.Rollback()
+		if err != nil {
+			_ = tx.Rollback()
+			return
+		}
+		err = tx.Commit()
 	}()
 
-	var requestID int
 	err = tx.QueryRowContext(ctx,
 		"INSERT INTO requests(status, created_at) VALUES ($1, $2) RETURNING id",
 		domain.StatusProcess, time.Now(),
-	).Scan(&requestID)
+	).Scan(&id)
 
 	if err != nil {
 		return 0, fmt.Errorf("failed to insert: %w", err)
@@ -79,17 +87,13 @@ func (r *PostgresRepository) CreateRequest(ctx context.Context, urls []string) (
 
 	query := "INSERT INTO files (request_id, url) VALUES ($1, $2)"
 	for _, url := range urls {
-		_, err = tx.ExecContext(ctx, query, requestID, url)
+		_, err = tx.ExecContext(ctx, query, id, url)
 		if err != nil {
 			return 0, fmt.Errorf("failed to insert files: %w", err)
 		}
 	}
 
-	// можно перенести commit в defer
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return requestID, nil
+	return id, nil
 }
 
 // UpdateRequestStatus changes the status of a specific request.
@@ -102,9 +106,10 @@ func (r *PostgresRepository) UpdateRequestStatus(ctx context.Context, id int, st
 
 // UpdateFileStatus saves file data or records an error message.
 func (r *PostgresRepository) UpdateFileStatus(ctx context.Context, requestID int, url string, data []byte, downloadErr error) error {
-	var errMsg string
+	var errMsg *string // NULL means the file has no error
 	if downloadErr != nil {
-		errMsg = downloadErr.Error()
+		msg := downloadErr.Error()
+		errMsg = &msg
 	}
 
 	_, err := r.db.ExecContext(ctx,
@@ -113,23 +118,18 @@ func (r *PostgresRepository) UpdateFileStatus(ctx context.Context, requestID int
 	return err
 }
 
-// GetRequestStatus returns the request and all associated files.
-// TODO: как думаешь хорошо ли что мы возвращаем fileEntry где есть поле data, которое может занимать много памяти,
-// может стоит возвращать его только в GetFile, а здесь возвращать только метаинформацию о файлах, например id, url и error?
-// Представь что у тебя есть файл с размером 1ГБ, и ты хочешь получить статус запроса, тебе не нужно загружать весь этот файл в память,
-// а так как у тебя сейчас устроено, ты его загрузишь, а потом просто не будешь использовать, что может привести к проблемам с памятью
-func (r *PostgresRepository) GetRequestStatus(ctx context.Context, id int) (*domain.DownloadRequest, []domain.FileEntry, error) {
+// GetRequestStatus returns the request and its files' metadata, never their content.
+func (r *PostgresRepository) GetRequestStatus(ctx context.Context, id int) (*domain.DownloadRequest, []domain.FileInfo, error) {
 	req := &domain.DownloadRequest{}
 	// Поправил WHEERE -> WHERE
 	err := r.db.QueryRowContext(ctx,
 		"SELECT id, status, created_at FROM requests WHERE id = $1", id,
 	).Scan(&req.ID, &req.Status, &req.CreatedAt)
 
-	// TODO: сначала лучше сделать if err != nil, а внутри него уже проверять на sql.ErrNoRows и на др. ошибку
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, domain.ErrNotFound
-	}
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, domain.ErrNotFound
+		}
 		return nil, nil, err
 	}
 
@@ -141,16 +141,16 @@ func (r *PostgresRepository) GetRequestStatus(ctx context.Context, id int) (*dom
 	}
 	defer func() { _ = rows.Close() }()
 
-	var files []domain.FileEntry
+	var files []domain.FileInfo
 	for rows.Next() {
-		var f domain.FileEntry
-		var dbErr sql.NullString
-
-		if err := rows.Scan(&f.ID, &f.RequestID, &f.URL, &dbErr); err != nil {
+		var f domain.FileInfo
+		if err := rows.Scan(&f.ID, &f.RequestID, &f.URL, &f.Error); err != nil {
 			return nil, nil, err
 		}
-		f.Error = dbErr.String
 		files = append(files, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
 	}
 
 	return req, files, nil
@@ -159,21 +159,16 @@ func (r *PostgresRepository) GetRequestStatus(ctx context.Context, id int) (*dom
 // GetFile returns a file by request and file id.
 func (r *PostgresRepository) GetFile(ctx context.Context, requestID int, fileID int) (*domain.FileEntry, error) {
 	var f domain.FileEntry
-	var dbErr sql.NullString
-
 	err := r.db.QueryRowContext(ctx,
 		"SELECT id, request_id, url, data, error_msg FROM files WHERE request_id = $1 AND id = $2",
 		requestID, fileID,
-	).Scan(&f.ID, &f.RequestID, &f.URL, &f.Data, &dbErr)
-
-	// TODO: сначала лучше сделать if err != nil, а внутри него уже проверять на sql.ErrNoRows и на др. ошибку
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, domain.ErrNotFound
-	}
+	).Scan(&f.ID, &f.RequestID, &f.URL, &f.Data, &f.Error)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
 		return nil, err
 	}
 
-	f.Error = dbErr.String
 	return &f, nil
 }
