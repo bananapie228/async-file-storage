@@ -50,6 +50,7 @@ services:
       context: .
       args:
         CMD: api
+    restart: on-failure
     ports:
       - "8080:8080"
     environment:
@@ -68,6 +69,7 @@ services:
       context: .
       args:
         CMD: worker
+    restart: on-failure
     environment:
       - DB_URL=postgres://${DB_USER}:${DB_PASSWORD}@postgres:5432/downloader?sslmode=disable
       - TEMPORAL_HOST=temporal:7233
