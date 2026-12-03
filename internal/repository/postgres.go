@@ -57,21 +57,23 @@ func NewPostgresRepository(dsn string) (*PostgresRepository, error) {
 }
 
 // creates a new download request and its file entries.
-func (r *PostgresRepository) CreateRequest(ctx context.Context, urls []string) (int, error) {
+func (r *PostgresRepository) CreateRequest(ctx context.Context, urls []string) (id int, err error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() {
-		// TODO: лучше commit и rollback обрабатывать здесь, если ошибки нет, то вызовется commit, иначе rollback
-		_ = tx.Rollback()
+		if err != nil {
+			_ = tx.Rollback()
+			return
+		}
+		err = tx.Commit()
 	}()
 
-	var requestID int
 	err = tx.QueryRowContext(ctx,
 		"INSERT INTO requests(status, created_at) VALUES ($1, $2) RETURNING id",
 		domain.StatusProcess, time.Now(),
-	).Scan(&requestID)
+	).Scan(&id)
 
 	if err != nil {
 		return 0, fmt.Errorf("failed to insert: %w", err)
@@ -79,17 +81,13 @@ func (r *PostgresRepository) CreateRequest(ctx context.Context, urls []string) (
 
 	query := "INSERT INTO files (request_id, url) VALUES ($1, $2)"
 	for _, url := range urls {
-		_, err = tx.ExecContext(ctx, query, requestID, url)
+		_, err = tx.ExecContext(ctx, query, id, url)
 		if err != nil {
 			return 0, fmt.Errorf("failed to insert files: %w", err)
 		}
 	}
 
-	// можно перенести commit в defer
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return requestID, nil
+	return id, nil
 }
 
 // UpdateRequestStatus changes the status of a specific request.
