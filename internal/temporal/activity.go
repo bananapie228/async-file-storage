@@ -15,6 +15,9 @@ import (
 // maxParallelDownloads caps concurrent HTTP downloads per request.
 const maxParallelDownloads = 3
 
+// saveTimeout bounds each DB write; writes are not tied to the batch deadline.
+const saveTimeout = 10 * time.Second
+
 type Activities struct {
 	repo domain.Storage
 }
@@ -55,14 +58,22 @@ loop:
 	wg.Wait()
 
 	// ctx may be past its deadline, so the final writes get their own.
-	statusCtx, cancelStatus := context.WithTimeout(context.Background(), 10*time.Second)
+	statusCtx, cancelStatus := context.WithTimeout(context.Background(), saveTimeout)
 	defer cancelStatus()
 
+	// Every file must end saved or failed before the request is DONE: a file never
+	// started ran out of time, a file whose save failed is marked failed.
+	unsavedErr := errors.New("DOWNLOAD_FAILED")
 	if ctx.Err() != nil {
-		for i, url := range urls {
-			if !saved[i] {
-				_ = a.repo.UpdateFileStatus(statusCtx, requestID, url, nil, errors.New("TIMEOUT"))
-			}
+		unsavedErr = errors.New("TIMEOUT")
+	}
+	for i, url := range urls {
+		if saved[i] {
+			continue
+		}
+		if err := a.repo.UpdateFileStatus(statusCtx, requestID, url, nil, unsavedErr); err != nil {
+			// Not DONE: failing the activity lets Temporal retry the whole batch.
+			return nil, fmt.Errorf("mark %s as %v: %w", url, unsavedErr, err)
 		}
 	}
 
@@ -87,7 +98,10 @@ func (a *Activities) downloadOne(ctx context.Context, requestID int, url string)
 		downloadErr = mapDownloadError(downloadErr)
 	}
 
-	if err := a.repo.UpdateFileStatus(ctx, requestID, url, data, downloadErr); err != nil {
+	// A download that finished before the deadline is kept even if the write ends after it.
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
+	defer cancel()
+	if err := a.repo.UpdateFileStatus(saveCtx, requestID, url, data, downloadErr); err != nil {
 		fmt.Printf("db update error: %v\n", err)
 		return false, ""
 	}
