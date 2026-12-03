@@ -9,7 +9,7 @@ import (
 
 type Repository interface {
 	CreateRequest(ctx context.Context, urls []string) (int, error)
-	GetRequestStatus(ctx context.Context, id int) (*domain.DownloadRequest, []domain.FileEntry, error)
+	GetRequestStatus(ctx context.Context, id int) (*domain.DownloadRequest, []domain.FileInfo, error)
 	GetFile(ctx context.Context, requestID int, fileID int) (*domain.FileEntry, error)
 }
 

@@ -16,10 +16,16 @@ type DownloadRequest struct {
 	CreatedAt time.Time
 }
 
-type FileEntry struct {
+// FileInfo is a file's metadata, without its content.
+type FileInfo struct {
 	ID        int
 	RequestID int
 	URL       string
-	Data      []byte
-	Error     string
+	Error     *string // nil when the file has no error
+}
+
+// FileEntry is a file with its content.
+type FileEntry struct {
+	FileInfo
+	Data []byte
 }

@@ -2,7 +2,6 @@ package usecase
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -20,11 +19,11 @@ func NewService(repo Repository, downloader Downloader) *Service {
 
 func (s *Service) CreateRequest(ctx context.Context, input CreateRequestInput) (CreateRequestOutput, error) {
 	if len(input.URLs) == 0 || input.Timeout <= 0 {
-		return CreateRequestOutput{}, ErrInvalidInput
+		return CreateRequestOutput{}, domain.ErrInvalidInput
 	}
 	for _, url := range input.URLs {
 		if strings.TrimSpace(url) == "" {
-			return CreateRequestOutput{}, ErrInvalidInput
+			return CreateRequestOutput{}, domain.ErrInvalidInput
 		}
 	}
 
@@ -42,29 +41,19 @@ func (s *Service) CreateRequest(ctx context.Context, input CreateRequestInput) (
 
 func (s *Service) GetRequest(ctx context.Context, id int) (GetRequestOutput, error) {
 	if id <= 0 {
-		return GetRequestOutput{}, ErrInvalidInput
+		return GetRequestOutput{}, domain.ErrInvalidInput
 	}
 
 	req, files, err := s.repo.GetRequestStatus(ctx, id)
 	if err != nil {
-		// TODO: обрабатываешь одну и ту же ошибку только из разных пакетов,
-		// может стоит унифицировать ошибку NotFound в одном пакете и использовать её везде?
-		if errors.Is(err, ErrNotFound) || errors.Is(err, domain.ErrNotFound) {
-			return GetRequestOutput{}, ErrNotFound
-		}
 		return GetRequestOutput{}, fmt.Errorf("get request: %w", err)
 	}
 
 	out := GetRequestOutput{ID: req.ID, Status: req.Status}
 	out.Files = make([]FileStatus, 0, len(files))
 	for _, f := range files {
-		status := FileStatus{URL: f.URL}
-		// лучше возвращать указатель чтобы сравнивать через f.Error != nil, а не через пустую строку,
-		// так как может быть ситуация когда ошибка есть, но она не описана, и тогда будет возвращаться пустая строка,
-		// что может ввести в заблуждение
-		if f.Error != "" {
-			status.ErrorCode = f.Error
-		} else {
+		status := FileStatus{URL: f.URL, ErrorCode: f.Error}
+		if f.Error == nil {
 			status.FileID = f.ID
 		}
 		out.Files = append(out.Files, status)
@@ -74,20 +63,15 @@ func (s *Service) GetRequest(ctx context.Context, id int) (GetRequestOutput, err
 
 func (s *Service) GetFile(ctx context.Context, requestID int, fileID int) (GetFileOutput, error) {
 	if requestID <= 0 || fileID <= 0 {
-		return GetFileOutput{}, ErrInvalidInput
+		return GetFileOutput{}, domain.ErrInvalidInput
 	}
 
 	file, err := s.repo.GetFile(ctx, requestID, fileID)
 	if err != nil {
-		// TODO: та же ситуация с ошибкой NotFound, надо унифицировать её в одном пакете и использовать везде,
-		// чтобы не проверять её из разных пакетов
-		if errors.Is(err, ErrNotFound) || errors.Is(err, domain.ErrNotFound) {
-			return GetFileOutput{}, ErrNotFound
-		}
 		return GetFileOutput{}, fmt.Errorf("get file: %w", err)
 	}
-	if file.Error != "" {
-		return GetFileOutput{}, BusinessError{Code: file.Error, Msg: "file not available"}
+	if file.Error != nil {
+		return GetFileOutput{}, BusinessError{Code: *file.Error, Msg: "file not available"}
 	}
 
 	return GetFileOutput{Data: file.Data}, nil
