@@ -2,40 +2,23 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
-	"os"
 	"time"
 
+	"async-file-storage/internal/config"
 	"async-file-storage/internal/repository"
 	"async-file-storage/internal/temporal"
 
-	"github.com/joho/godotenv"
 	"go.temporal.io/sdk/client"
 )
 
 func main() {
-	// TODO: структура Config
-	_ = godotenv.Load()
-	dsn := os.Getenv("DB_URL")
-	if dsn == "" {
-		user := os.Getenv("DB_USER")
-		password := os.Getenv("DB_PASSWORD")
-		host := os.Getenv("DB_HOST")
-		if host == "" {
-			host = "localhost"
-		}
-		port := os.Getenv("DB_PORT")
-		if port == "" {
-			port = "5433"
-		}
-		name := os.Getenv("DB_NAME")
-		if name == "" {
-			name = "downloader"
-		}
-		dsn = fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=disable", user, password, host, port, name)
+	cfg := config.Load()
+
+	repo, err := repository.NewPostgresRepository(cfg.DBURL)
+	if err != nil {
+		log.Fatalf("Failed to init repository: %v", err)
 	}
-	repo, _ := repository.NewPostgresRepository(dsn)
 
 	urls := []string{
 		"https://raw.githubusercontent.com/temporalio/samples-go/master/README.md",
@@ -48,13 +31,12 @@ func main() {
 		log.Fatalf("Failed to create request in DB: %v", err)
 	}
 
-	c, err := client.Dial(client.Options{})
+	c, err := client.Dial(client.Options{HostPort: cfg.TemporalHost})
 	if err != nil {
 		log.Fatalln("Unable to create Temporal client", err)
 	}
 	defer c.Close()
 
-	// 4. Запускаем Workflow
 	options := client.StartWorkflowOptions{
 		ID:        "download_request_test",
 		TaskQueue: "file-storage-tasks",
