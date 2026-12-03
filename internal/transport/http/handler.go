@@ -3,6 +3,7 @@ package httptransport
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -142,6 +143,7 @@ func (h *Handler) handleGetFile(w http.ResponseWriter, r *http.Request, requestI
 
 // TODO: можно функции ниже вынести в отдельный файл
 func writeUsecaseError(w http.ResponseWriter, err error) {
+	fmt.Printf("DEBUG: Usecase error occurred: %v\n", err)
 	switch {
 	case errors.Is(err, usecase.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
