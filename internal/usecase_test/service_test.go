@@ -15,6 +15,8 @@ type mockRepo struct {
 	createRequestFunc func(ctx context.Context, urls []string) (int, error)
 	getRequestFunc    func(ctx context.Context, id int) error
 	getFileFunc       func(ctx context.Context, requestID int, fileID int) error
+	files             []domain.FileInfo // returned by GetRequestStatus
+	file              *domain.FileEntry // returned by GetFile when set
 }
 
 func (m *mockRepo) CreateRequest(ctx context.Context, urls []string) (int, error) {
@@ -27,7 +29,7 @@ func (m *mockRepo) GetRequestStatus(ctx context.Context, id int) (*domain.Downlo
 			return nil, nil, err
 		}
 	}
-	return &domain.DownloadRequest{ID: id}, nil, nil
+	return &domain.DownloadRequest{ID: id}, m.files, nil
 }
 
 func (m *mockRepo) GetFile(ctx context.Context, requestID int, fileID int) (*domain.FileEntry, error) {
@@ -35,6 +37,9 @@ func (m *mockRepo) GetFile(ctx context.Context, requestID int, fileID int) (*dom
 		if err := m.getFileFunc(ctx, requestID, fileID); err != nil {
 			return nil, err
 		}
+	}
+	if m.file != nil {
+		return m.file, nil
 	}
 	return &domain.FileEntry{FileInfo: domain.FileInfo{ID: fileID, RequestID: requestID}}, nil
 }
@@ -104,5 +109,56 @@ func TestServiceCreateRequest_InvalidInput(t *testing.T) {
 	})
 	if !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput, got %v", err)
+	}
+}
+
+func TestServiceGetRequest_FileIDOnlyForDownloadedFiles(t *testing.T) {
+	failed := "DOWNLOAD_FAILED"
+	repo := &mockRepo{files: []domain.FileInfo{
+		{ID: 1, URL: "https://example.com/done", Downloaded: true},
+		{ID: 2, URL: "https://example.com/pending"},
+		{ID: 3, URL: "https://example.com/failed", Error: &failed},
+	}}
+
+	out, err := usecase.NewService(repo, &mockDownloader{}).GetRequest(context.Background(), 7)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	done, pending, fail := out.Files[0], out.Files[1], out.Files[2]
+	if done.FileID != 1 || done.ErrorCode != nil {
+		t.Fatalf("downloaded file: got %+v, want file id 1 and no error", done)
+	}
+	if pending.FileID != 0 || pending.ErrorCode != nil {
+		t.Fatalf("pending file: got %+v, want neither file id nor error", pending)
+	}
+	if fail.FileID != 0 || fail.ErrorCode == nil || *fail.ErrorCode != "DOWNLOAD_FAILED" {
+		t.Fatalf("failed file: got %+v, want error DOWNLOAD_FAILED and no file id", fail)
+	}
+}
+
+func TestServiceGetFile_PendingFileIsNotReady(t *testing.T) {
+	repo := &mockRepo{file: &domain.FileEntry{FileInfo: domain.FileInfo{ID: 2, RequestID: 7}}}
+
+	_, err := usecase.NewService(repo, &mockDownloader{}).GetFile(context.Background(), 7, 2)
+
+	var bErr usecase.BusinessError
+	if !errors.As(err, &bErr) || bErr.Code != "NOT_READY" {
+		t.Fatalf("got %v, want BusinessError NOT_READY", err)
+	}
+}
+
+func TestServiceGetFile_DownloadedEmptyFileReturnsData(t *testing.T) {
+	repo := &mockRepo{file: &domain.FileEntry{
+		FileInfo: domain.FileInfo{ID: 1, RequestID: 7, Downloaded: true},
+		Data:     []byte{},
+	}}
+
+	out, err := usecase.NewService(repo, &mockDownloader{}).GetFile(context.Background(), 7, 1)
+	if err != nil {
+		t.Fatalf("an empty downloaded file is still a file: got %v", err)
+	}
+	if len(out.Data) != 0 {
+		t.Fatalf("got %d bytes, want 0", len(out.Data))
 	}
 }

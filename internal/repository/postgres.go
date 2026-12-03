@@ -118,7 +118,8 @@ func (r *PostgresRepository) UpdateFileStatus(ctx context.Context, requestID int
 	return err
 }
 
-// GetRequestStatus returns the request and its files' metadata, never their content.
+// GetRequestStatus returns the request and its files' metadata, never their content
+// (Downloaded is a NULL check on data, which does not read it).
 func (r *PostgresRepository) GetRequestStatus(ctx context.Context, id int) (*domain.DownloadRequest, []domain.FileInfo, error) {
 	req := &domain.DownloadRequest{}
 	// Поправил WHEERE -> WHERE
@@ -134,7 +135,7 @@ func (r *PostgresRepository) GetRequestStatus(ctx context.Context, id int) (*dom
 	}
 
 	rows, err := r.db.QueryContext(ctx,
-		"SELECT id, request_id, url, error_msg FROM files WHERE request_id = $1", id,
+		"SELECT id, request_id, url, error_msg, data IS NOT NULL FROM files WHERE request_id = $1", id,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -144,7 +145,7 @@ func (r *PostgresRepository) GetRequestStatus(ctx context.Context, id int) (*dom
 	var files []domain.FileInfo
 	for rows.Next() {
 		var f domain.FileInfo
-		if err := rows.Scan(&f.ID, &f.RequestID, &f.URL, &f.Error); err != nil {
+		if err := rows.Scan(&f.ID, &f.RequestID, &f.URL, &f.Error, &f.Downloaded); err != nil {
 			return nil, nil, err
 		}
 		files = append(files, f)
@@ -160,9 +161,9 @@ func (r *PostgresRepository) GetRequestStatus(ctx context.Context, id int) (*dom
 func (r *PostgresRepository) GetFile(ctx context.Context, requestID int, fileID int) (*domain.FileEntry, error) {
 	var f domain.FileEntry
 	err := r.db.QueryRowContext(ctx,
-		"SELECT id, request_id, url, data, error_msg FROM files WHERE request_id = $1 AND id = $2",
+		"SELECT id, request_id, url, data, error_msg, data IS NOT NULL FROM files WHERE request_id = $1 AND id = $2",
 		requestID, fileID,
-	).Scan(&f.ID, &f.RequestID, &f.URL, &f.Data, &f.Error)
+	).Scan(&f.ID, &f.RequestID, &f.URL, &f.Data, &f.Error, &f.Downloaded)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound

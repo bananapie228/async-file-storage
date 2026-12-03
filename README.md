@@ -137,3 +137,4 @@ go test ./internal/usecase_test
 - Request-level timeout is enforced for the entire download batch.
 - If a file fails to download, the rest continue.
 - Errors are stored per file as `TIMEOUT` or `DOWNLOAD_FAILED`.
+- While a request is `PROCESS`, files not downloaded yet are listed with only their `url`; downloading one returns `{"error": {"code": "NOT_READY"}}`.

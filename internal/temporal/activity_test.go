@@ -2,6 +2,7 @@ package temporal_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -23,10 +24,13 @@ type fakeStorage struct {
 	mu            sync.Mutex
 	files         map[string]savedFile
 	requestStatus domain.Status
+
+	saveDelay time.Duration  // each file write takes this long, like a slow DB
+	failSaves map[string]int // url -> how many of its next writes fail
 }
 
 func newFakeStorage() *fakeStorage {
-	return &fakeStorage{files: map[string]savedFile{}}
+	return &fakeStorage{files: map[string]savedFile{}, failSaves: map[string]int{}}
 }
 
 func (s *fakeStorage) CreateRequest(context.Context, []string) (int, error) { return 0, nil }
@@ -46,12 +50,17 @@ func (s *fakeStorage) UpdateRequestStatus(ctx context.Context, id int, status do
 }
 
 func (s *fakeStorage) UpdateFileStatus(ctx context.Context, requestID int, url string, data []byte, downloadErr error) error {
+	time.Sleep(s.saveDelay)
 	// Mirror the real DB: a write on an expired context fails.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failSaves[url] > 0 {
+		s.failSaves[url]--
+		return errors.New("connection reset by peer")
+	}
 	f := savedFile{data: data}
 	if downloadErr != nil {
 		f.err = downloadErr.Error()
@@ -128,5 +137,61 @@ func TestDownloadFiles_TimeoutMarksUnfinishedAndStartsNoMore(t *testing.T) {
 	}
 	if store.requestStatus != domain.StatusDone {
 		t.Fatalf("request status: got %q, want DONE", store.requestStatus)
+	}
+}
+
+func okServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("hello"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestDownloadFiles_FinishedDownloadIsKeptWhenSaveCrossesDeadline(t *testing.T) {
+	url := okServer(t).URL + "/ok"
+	store := newFakeStorage()
+	store.saveDelay = 150 * time.Millisecond // the body arrives in time, the write ends past the deadline
+
+	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{url}, 50*time.Millisecond)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if f, _ := store.file(url); f.err != "" || string(f.data) != "hello" {
+		t.Fatalf("got data %q err %q, want the downloaded \"hello\" kept, not TIMEOUT", f.data, f.err)
+	}
+}
+
+func TestDownloadFiles_FailedSaveIsMarkedFailedNotLeftPending(t *testing.T) {
+	url := okServer(t).URL + "/ok"
+	store := newFakeStorage()
+	store.failSaves[url] = 1 // the first write fails without any timeout
+
+	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{url}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if f, ok := store.file(url); !ok || f.err != "DOWNLOAD_FAILED" {
+		t.Fatalf("got %+v (saved=%v), want DOWNLOAD_FAILED so a DONE request has no pending files", f, ok)
+	}
+	if store.requestStatus != domain.StatusDone {
+		t.Fatalf("request status: got %q, want DONE", store.requestStatus)
+	}
+}
+
+func TestDownloadFiles_UnmarkableFileFailsActivityInsteadOfDone(t *testing.T) {
+	url := okServer(t).URL + "/ok"
+	store := newFakeStorage()
+	store.failSaves[url] = 100 // the DB keeps rejecting this file
+
+	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{url}, 5*time.Second)
+	if err == nil {
+		t.Fatal("got nil error, want one so Temporal retries the activity")
+	}
+	if store.requestStatus == domain.StatusDone {
+		t.Fatal("request marked DONE while a file is neither saved nor marked failed")
 	}
 }

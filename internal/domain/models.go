@@ -18,10 +18,11 @@ type DownloadRequest struct {
 
 // FileInfo is a file's metadata, without its content.
 type FileInfo struct {
-	ID        int
-	RequestID int
-	URL       string
-	Error     *string // nil when the file has no error
+	ID         int
+	RequestID  int
+	URL        string
+	Error      *string // nil when the file has no error
+	Downloaded bool    // content is stored; false while the file is still pending
 }
 
 // FileEntry is a file with its content.
