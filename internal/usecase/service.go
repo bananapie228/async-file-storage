@@ -53,7 +53,7 @@ func (s *Service) GetRequest(ctx context.Context, id int) (GetRequestOutput, err
 	out.Files = make([]FileStatus, 0, len(files))
 	for _, f := range files {
 		status := FileStatus{URL: f.URL, ErrorCode: f.Error}
-		if f.Error == nil {
+		if f.Error == nil && f.Downloaded {
 			status.FileID = f.ID
 		}
 		out.Files = append(out.Files, status)
@@ -72,6 +72,9 @@ func (s *Service) GetFile(ctx context.Context, requestID int, fileID int) (GetFi
 	}
 	if file.Error != nil {
 		return GetFileOutput{}, BusinessError{Code: *file.Error, Msg: "file not available"}
+	}
+	if !file.Downloaded {
+		return GetFileOutput{}, BusinessError{Code: "NOT_READY", Msg: "file is not downloaded yet"}
 	}
 
 	return GetFileOutput{Data: file.Data}, nil
