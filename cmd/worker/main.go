@@ -30,7 +30,7 @@ func main() {
 	w := worker.New(c, "file-storage-tasks", worker.Options{})
 	w.RegisterWorkflow(temporal.DownloadWorkflow)
 
-	activityContainer := temporal.NewActivities(repo)
+	activityContainer := temporal.NewActivities(repo, temporal.NewHTTPClient())
 	w.RegisterActivity(activityContainer)
 
 	log.Println("Worker is starting...")

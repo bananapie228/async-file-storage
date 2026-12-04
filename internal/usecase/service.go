@@ -3,7 +3,7 @@ package usecase
 import (
 	"context"
 	"fmt"
-	"strings"
+	"net/url"
 
 	"async-file-storage/internal/domain"
 )
@@ -21,8 +21,8 @@ func (s *Service) CreateRequest(ctx context.Context, input CreateRequestInput) (
 	if len(input.URLs) == 0 || input.Timeout <= 0 {
 		return CreateRequestOutput{}, domain.ErrInvalidInput
 	}
-	for _, url := range input.URLs {
-		if strings.TrimSpace(url) == "" {
+	for _, raw := range input.URLs {
+		if !isHTTPURL(raw) {
 			return CreateRequestOutput{}, domain.ErrInvalidInput
 		}
 	}
@@ -78,4 +78,11 @@ func (s *Service) GetFile(ctx context.Context, requestID int, fileID int) (GetFi
 	}
 
 	return GetFileOutput{Data: file.Data}, nil
+}
+
+// isHTTPURL accepts only absolute http(s) URLs with a host. Which hosts are reachable is
+// decided by the worker's HTTP client at connect time (see temporal.NewHTTPClient).
+func isHTTPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
