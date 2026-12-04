@@ -162,3 +162,20 @@ func TestServiceGetFile_DownloadedEmptyFileReturnsData(t *testing.T) {
 		t.Fatalf("got %d bytes, want 0", len(out.Data))
 	}
 }
+
+func TestServiceCreateRequest_RejectsNonHTTPURLs(t *testing.T) {
+	repo := &mockRepo{createRequestFunc: func(ctx context.Context, urls []string) (int, error) {
+		return 0, errors.New("should not be called")
+	}}
+	svc := usecase.NewService(repo, &mockDownloader{})
+
+	for _, u := range []string{"file:///etc/passwd", "ftp://example.com/a", "gopher://example.com", "localhost:8080/x", "http://", "not a url"} {
+		_, err := svc.CreateRequest(context.Background(), usecase.CreateRequestInput{
+			URLs:    []string{"https://example.com/ok", u},
+			Timeout: 10 * time.Second,
+		})
+		if !errors.Is(err, domain.ErrInvalidInput) {
+			t.Errorf("%q: got %v, want ErrInvalidInput", u, err)
+		}
+	}
+}

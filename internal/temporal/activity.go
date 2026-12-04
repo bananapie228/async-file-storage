@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"sync"
+	"syscall"
 	"time"
 
 	"async-file-storage/internal/domain"
@@ -23,11 +26,44 @@ const MaxFileSize = 50 << 20 // 50 MiB
 const saveTimeout = 10 * time.Second
 
 type Activities struct {
-	repo domain.Storage
+	repo   domain.Storage
+	client *http.Client
 }
 
-func NewActivities(repo domain.Storage) *Activities {
-	return &Activities{repo: repo}
+// NewActivities builds the activities. The worker passes NewHTTPClient(); tests may pass a
+// plain client to reach servers on loopback.
+func NewActivities(repo domain.Storage, client *http.Client) *Activities {
+	return &Activities{repo: repo, client: client}
+}
+
+// NewHTTPClient returns the client used for downloads. It only connects to public addresses,
+// so a submitted URL cannot make the worker reach internal services (SSRF). The check runs on
+// the IP actually dialed, so DNS tricks and redirects to internal hosts are refused too.
+func NewHTTPClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: refuseNonPublic}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil // with a proxy the dialer would check the proxy, not the target
+	transport.DialContext = dialer.DialContext
+	return &http.Client{Timeout: 30 * time.Second, Transport: transport}
+}
+
+var (
+	errBlockedAddress  = errors.New("address is not public")
+	sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10") // carrier-grade NAT; some clouds put metadata here
+)
+
+// refuseNonPublic is a net.Dialer Control hook: it runs after DNS resolution, just before connecting.
+func refuseNonPublic(network, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("%w: %s", errBlockedAddress, address)
+	}
+	ip := ap.Addr().Unmap()
+	// IsGlobalUnicast is false for loopback, link-local (incl. 169.254.169.254), multicast and unspecified.
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || sharedAddressSpace.Contains(ip) {
+		return fmt.Errorf("%w: %s", errBlockedAddress, ip)
+	}
+	return nil
 }
 
 // DownloadFilesActivity downloads urls in parallel and saves each result to the DB.
@@ -119,7 +155,7 @@ func (a *Activities) downloadOne(ctx context.Context, requestID int, url string)
 
 	fmt.Printf("downloading: %s\n", url)
 
-	data, downloadErr := downloadHelper(ctx, url)
+	data, downloadErr := downloadHelper(ctx, a.client, url)
 	if downloadErr != nil {
 		downloadErr = mapDownloadError(downloadErr)
 	}
@@ -138,13 +174,12 @@ func (a *Activities) downloadOne(ctx context.Context, requestID int, url string)
 }
 
 // actual HTTP request to get the file bytes
-func downloadHelper(ctx context.Context, url string) ([]byte, error) {
+func downloadHelper(ctx context.Context, client *http.Client, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 
 	if err != nil {
@@ -176,6 +211,9 @@ var errTooLarge = errors.New("file exceeds MaxFileSize")
 func mapDownloadError(err error) error {
 	if errors.Is(err, errTooLarge) {
 		return errors.New("TOO_LARGE")
+	}
+	if errors.Is(err, errBlockedAddress) {
+		return errors.New("BLOCKED_URL")
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return errors.New("TIMEOUT")

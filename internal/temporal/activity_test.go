@@ -94,7 +94,7 @@ func TestDownloadFiles_SavesSuccessAndFailure(t *testing.T) {
 	store := newFakeStorage()
 	okURL, failURL := srv.URL+"/ok", srv.URL+"/fail"
 
-	results, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{okURL, failURL}, 5*time.Second)
+	results, err := newActivities(store).DownloadFilesActivity(context.Background(), 1, []string{okURL, failURL}, 5*time.Second)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestDownloadFiles_TimeoutMarksUnfinishedAndStartsNoMore(t *testing.T) {
 	}
 	store := newFakeStorage()
 
-	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, urls, 200*time.Millisecond)
+	_, err := newActivities(store).DownloadFilesActivity(context.Background(), 1, urls, 200*time.Millisecond)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -145,6 +145,12 @@ func TestDownloadFiles_TimeoutMarksUnfinishedAndStartsNoMore(t *testing.T) {
 	}
 }
 
+// newActivities uses a plain HTTP client: test servers listen on loopback, which the
+// worker's guarded client refuses.
+func newActivities(store domain.Storage) *temporal.Activities {
+	return temporal.NewActivities(store, &http.Client{Timeout: 30 * time.Second})
+}
+
 func okServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -159,7 +165,7 @@ func TestDownloadFiles_FinishedDownloadIsKeptWhenSaveCrossesDeadline(t *testing.
 	store := newFakeStorage()
 	store.saveDelay = 150 * time.Millisecond // the body arrives in time, the write ends past the deadline
 
-	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{url}, 50*time.Millisecond)
+	_, err := newActivities(store).DownloadFilesActivity(context.Background(), 1, []string{url}, 50*time.Millisecond)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -174,7 +180,7 @@ func TestDownloadFiles_FailedSaveIsMarkedFailedNotLeftPending(t *testing.T) {
 	store := newFakeStorage()
 	store.failSaves[url] = 1 // the first write fails without any timeout
 
-	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{url}, 5*time.Second)
+	_, err := newActivities(store).DownloadFilesActivity(context.Background(), 1, []string{url}, 5*time.Second)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -192,7 +198,7 @@ func TestDownloadFiles_UnmarkableFileFailsActivityInsteadOfDone(t *testing.T) {
 	store := newFakeStorage()
 	store.failSaves[url] = 100 // the DB keeps rejecting this file
 
-	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{url}, 5*time.Second)
+	_, err := newActivities(store).DownloadFilesActivity(context.Background(), 1, []string{url}, 5*time.Second)
 	if err == nil {
 		t.Fatal("got nil error, want one so Temporal retries the activity")
 	}
@@ -213,7 +219,7 @@ func TestDownloadFiles_BodyOverMaxSizeIsTooLarge(t *testing.T) {
 	defer srv.Close()
 	store := newFakeStorage()
 
-	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{srv.URL}, 30*time.Second)
+	_, err := newActivities(store).DownloadFilesActivity(context.Background(), 1, []string{srv.URL}, 30*time.Second)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -231,7 +237,7 @@ func TestDownloadFiles_DeclaredLengthOverMaxSizeIsRejectedUpFront(t *testing.T) 
 	defer srv.Close()
 	store := newFakeStorage()
 
-	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{srv.URL}, 5*time.Second)
+	_, err := newActivities(store).DownloadFilesActivity(context.Background(), 1, []string{srv.URL}, 5*time.Second)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -248,7 +254,7 @@ func TestDownloadFiles_BodyOfExactlyMaxSizeIsKept(t *testing.T) {
 	defer srv.Close()
 	store := newFakeStorage()
 
-	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{srv.URL}, 30*time.Second)
+	_, err := newActivities(store).DownloadFilesActivity(context.Background(), 1, []string{srv.URL}, 30*time.Second)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -272,7 +278,7 @@ func TestDownloadFiles_DuplicateURLIsDownloadedOnce(t *testing.T) {
 	defer srv.Close()
 	store := newFakeStorage()
 
-	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{srv.URL, srv.URL}, 5*time.Second)
+	_, err := newActivities(store).DownloadFilesActivity(context.Background(), 1, []string{srv.URL, srv.URL}, 5*time.Second)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -282,5 +288,28 @@ func TestDownloadFiles_DuplicateURLIsDownloadedOnce(t *testing.T) {
 	}
 	if n := hits.Load(); n != 1 {
 		t.Fatalf("fetched the URL %d times, want once", n)
+	}
+}
+
+func TestDownloadFiles_GuardedClientRefusesInternalAddresses(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("internal secret"))
+	}))
+	defer srv.Close()
+	store := newFakeStorage()
+
+	acts := temporal.NewActivities(store, temporal.NewHTTPClient())
+	_, err := acts.DownloadFilesActivity(context.Background(), 1, []string{srv.URL}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if f, _ := store.file(srv.URL); f.err != "BLOCKED_URL" || f.data != nil {
+		t.Fatalf("got err %q and %d bytes, want BLOCKED_URL and nothing stored", f.err, len(f.data))
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("internal server was reached %d times, want 0", n)
 	}
 }

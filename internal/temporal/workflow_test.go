@@ -16,7 +16,7 @@ func TestDownloadWorkflow_FailedActivityMarksRequestError(t *testing.T) {
 
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
-	env.RegisterActivity(temporal.NewActivities(store))
+	env.RegisterActivity(newActivities(store))
 
 	env.ExecuteWorkflow(temporal.DownloadWorkflow, 1, []string{okServer(t).URL + "/ok"}, 5*time.Second)
 
