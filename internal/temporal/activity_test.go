@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,8 +26,9 @@ type fakeStorage struct {
 	files         map[string]savedFile
 	requestStatus domain.Status
 
-	saveDelay time.Duration  // each file write takes this long, like a slow DB
-	failSaves map[string]int // url -> how many of its next writes fail
+	saveDelay    time.Duration  // each file write takes this long, like a slow DB
+	failSaves    map[string]int // url -> how many of its next writes fail
+	rejectStatus domain.Status  // request status the DB refuses to write
 }
 
 func newFakeStorage() *fakeStorage {
@@ -45,6 +47,9 @@ func (s *fakeStorage) UpdateRequestStatus(ctx context.Context, id int, status do
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if status == s.rejectStatus {
+		return errors.New("connection refused")
+	}
 	s.requestStatus = status
 	return nil
 }
@@ -193,5 +198,62 @@ func TestDownloadFiles_UnmarkableFileFailsActivityInsteadOfDone(t *testing.T) {
 	}
 	if store.requestStatus == domain.StatusDone {
 		t.Fatal("request marked DONE while a file is neither saved nor marked failed")
+	}
+}
+
+func TestDownloadFiles_BodyOverMaxSizeIsTooLarge(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunk := make([]byte, 1<<20)
+		for sent := 0; sent <= temporal.MaxFileSize; sent += len(chunk) { // no Content-Length: chunked
+			if _, err := w.Write(chunk); err != nil {
+				return // client stopped reading
+			}
+		}
+	}))
+	defer srv.Close()
+	store := newFakeStorage()
+
+	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{srv.URL}, 30*time.Second)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if f, _ := store.file(srv.URL); f.err != "TOO_LARGE" || f.data != nil {
+		t.Fatalf("got err %q and %d bytes, want TOO_LARGE and nothing stored", f.err, len(f.data))
+	}
+}
+
+func TestDownloadFiles_DeclaredLengthOverMaxSizeIsRejectedUpFront(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(temporal.MaxFileSize+1))
+		// sends no body: only an up-front check on the declared length sees TOO_LARGE
+	}))
+	defer srv.Close()
+	store := newFakeStorage()
+
+	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{srv.URL}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if f, _ := store.file(srv.URL); f.err != "TOO_LARGE" {
+		t.Fatalf("got err %q, want TOO_LARGE", f.err)
+	}
+}
+
+func TestDownloadFiles_BodyOfExactlyMaxSizeIsKept(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(make([]byte, temporal.MaxFileSize))
+	}))
+	defer srv.Close()
+	store := newFakeStorage()
+
+	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{srv.URL}, 30*time.Second)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if f, _ := store.file(srv.URL); f.err != "" || len(f.data) != temporal.MaxFileSize {
+		t.Fatalf("got err %q and %d bytes, want the full %d bytes", f.err, len(f.data), temporal.MaxFileSize)
 	}
 }
