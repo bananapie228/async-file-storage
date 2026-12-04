@@ -42,8 +42,9 @@ func main() {
 	handler := httptransport.NewHandler(uc)
 
 	srv := &http.Server{
-		Addr:    cfg.Port,
-		Handler: handler,
+		Addr: cfg.Port,
+		// Recovery outermost catches panics anywhere below; RequestID before Logging so log lines carry the ID.
+		Handler: httptransport.Recovery(httptransport.RequestID(httptransport.Logging(handler))),
 	}
 
 	stop := make(chan os.Signal, 1)
