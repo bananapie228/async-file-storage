@@ -15,6 +15,10 @@ import (
 // maxParallelDownloads caps concurrent HTTP downloads per request.
 const maxParallelDownloads = 3
 
+// MaxFileSize caps one download: the whole body is held in memory and stored as one BYTEA,
+// and up to maxParallelDownloads of them run at once. Larger files fail with TOO_LARGE.
+const MaxFileSize = 50 << 20 // 50 MiB
+
 // saveTimeout bounds each DB write; writes are not tied to the batch deadline.
 const saveTimeout = 10 * time.Second
 
@@ -83,6 +87,11 @@ loop:
 	return results, nil
 }
 
+// MarkRequestFailedActivity sets the request to ERROR after DownloadFilesActivity gave up.
+func (a *Activities) MarkRequestFailedActivity(ctx context.Context, requestID int) error {
+	return a.repo.UpdateRequestStatus(ctx, requestID, domain.StatusError)
+}
+
 // downloadOne downloads one url and saves the outcome. It reports whether the outcome
 // was saved, and a result message for a successful download.
 func (a *Activities) downloadOne(ctx context.Context, requestID int, url string) (saved bool, result string) {
@@ -130,11 +139,27 @@ func downloadHelper(ctx context.Context, url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
-	return io.ReadAll(resp.Body)
+	if resp.ContentLength > MaxFileSize { // -1 when unknown
+		return nil, errTooLarge
+	}
 
+	// Read one byte past the cap to tell "exactly MaxFileSize" from "more".
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxFileSize {
+		return nil, errTooLarge
+	}
+	return data, nil
 }
 
+var errTooLarge = errors.New("file exceeds MaxFileSize")
+
 func mapDownloadError(err error) error {
+	if errors.Is(err, errTooLarge) {
+		return errors.New("TOO_LARGE")
+	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return errors.New("TIMEOUT")
 	}

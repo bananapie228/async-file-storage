@@ -34,6 +34,16 @@ func DownloadWorkflow(ctx workflow.Context, requestID int, urls []string, timeou
 
 	if err != nil {
 		logger.Error("Workflow failed", "Error", err)
+		// Without this the request would stay PROCESS forever. The DB being down is a likely
+		// cause of the failure, so keep retrying for a while instead of a fixed few attempts.
+		failCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+			StartToCloseTimeout:    30 * time.Second,
+			ScheduleToCloseTimeout: time.Hour,
+			RetryPolicy:            &temporal.RetryPolicy{MaximumInterval: time.Minute},
+		})
+		if markErr := workflow.ExecuteActivity(failCtx, a.MarkRequestFailedActivity, requestID).Get(failCtx, nil); markErr != nil {
+			logger.Error("Could not mark request as ERROR", "RequestID", requestID, "Error", markErr)
+		}
 		return nil, err
 	}
 
