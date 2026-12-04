@@ -136,6 +136,7 @@ go test ./internal/usecase_test
 
 - Request-level timeout is enforced for the entire download batch.
 - If a file fails to download, the rest continue.
+- A URL listed more than once is downloaded once; each entry keeps its own `file_id` with the same content.
 - Errors are stored per file as `TIMEOUT`, `DOWNLOAD_FAILED`, or `TOO_LARGE` (files over 50 MiB).
 - If the download job still fails after its retries, the request ends with status `ERROR`.
 - While a request is `PROCESS` (or if it ended `ERROR`), files not downloaded yet are listed with only their `url`; downloading one returns `{"error": {"code": "NOT_READY"}}`.

@@ -257,3 +257,30 @@ func TestDownloadFiles_BodyOfExactlyMaxSizeIsKept(t *testing.T) {
 		t.Fatalf("got err %q and %d bytes, want the full %d bytes", f.err, len(f.data), temporal.MaxFileSize)
 	}
 }
+
+func TestDownloadFiles_DuplicateURLIsDownloadedOnce(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			_, _ = w.Write([]byte("hello"))
+			return
+		}
+		// A second fetch of the same URL fails late, after the first one was saved.
+		time.Sleep(100 * time.Millisecond)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	store := newFakeStorage()
+
+	_, err := temporal.NewActivities(store).DownloadFilesActivity(context.Background(), 1, []string{srv.URL, srv.URL}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if f, _ := store.file(srv.URL); f.err != "" || string(f.data) != "hello" {
+		t.Fatalf("got data %q err %q, want the successful \"hello\" (rows are matched by URL, so a second fetch overwrites both)", f.data, f.err)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("fetched the URL %d times, want once", n)
+	}
+}

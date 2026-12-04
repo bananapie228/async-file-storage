@@ -36,6 +36,10 @@ func (a *Activities) DownloadFilesActivity(ctx context.Context, requestID int, u
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// Rows are matched by (request_id, url), so duplicates of a URL share one download and
+	// one result; fetching it twice would let the later outcome overwrite both rows.
+	urls = distinct(urls)
+
 	var (
 		wg      sync.WaitGroup
 		sem     = make(chan struct{}, maxParallelDownloads)
@@ -85,6 +89,19 @@ loop:
 		return nil, fmt.Errorf("update request status: %w", err)
 	}
 	return results, nil
+}
+
+// distinct returns urls without repeats, in their original order.
+func distinct(urls []string) []string {
+	seen := make(map[string]bool, len(urls))
+	out := make([]string, 0, len(urls))
+	for _, u := range urls {
+		if !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 // MarkRequestFailedActivity sets the request to ERROR after DownloadFilesActivity gave up.
