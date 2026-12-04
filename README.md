@@ -45,10 +45,16 @@ cp .env.example .env
 
 ## Run
 
-Start infrastructure:
+Either run everything in Docker:
 
 ```
-docker-compose up -d
+docker-compose up -d --build
+```
+
+Or start only the infrastructure in Docker and run the Go processes locally (useful while developing). Don't mix the two: the `api` container and `go run ./cmd/api` both need port 8080.
+
+```
+docker-compose up -d postgres temporal temporal-ui
 ```
 
 Terminal 1: Temporal worker
@@ -60,6 +66,8 @@ Terminal 2: API server
 ```
 go run ./cmd/api
 ```
+
+The API listens on `:8080`, the Temporal UI on `:8081`.
 
 ## API
 
@@ -134,6 +142,7 @@ go test ./internal/usecase_test
 
 ## Notes
 
+- Limits per request: at most 100 URLs, `timeout` up to `1h`, body up to 1 MiB. Over the URL or timeout limit returns `400 INVALID_INPUT`; a larger body returns `413 REQUEST_TOO_LARGE`.
 - Request-level timeout is enforced for the entire download batch.
 - If a file fails to download, the rest continue.
 - A URL listed more than once is downloaded once; each entry keeps its own `file_id` with the same content.

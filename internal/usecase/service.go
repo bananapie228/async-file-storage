@@ -4,8 +4,15 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"time"
 
 	"async-file-storage/internal/domain"
+)
+
+// Limits on one download request, so a single client cannot tie up the worker.
+const (
+	MaxURLsPerRequest = 100
+	MaxTimeout        = time.Hour
 )
 
 type Service struct {
@@ -18,7 +25,8 @@ func NewService(repo Repository, downloader Downloader) *Service {
 }
 
 func (s *Service) CreateRequest(ctx context.Context, input CreateRequestInput) (CreateRequestOutput, error) {
-	if len(input.URLs) == 0 || input.Timeout <= 0 {
+	if len(input.URLs) == 0 || len(input.URLs) > MaxURLsPerRequest ||
+		input.Timeout <= 0 || input.Timeout > MaxTimeout {
 		return CreateRequestOutput{}, domain.ErrInvalidInput
 	}
 	for _, raw := range input.URLs {

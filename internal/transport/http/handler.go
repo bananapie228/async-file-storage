@@ -53,9 +53,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusNotFound, "NOT_FOUND", "route not found")
 }
 
+// maxCreateBody comfortably fits usecase.MaxURLsPerRequest URLs; bigger bodies are refused
+// before being read into memory.
+const maxCreateBody = 1 << 20 // 1 MiB
+
 func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var body createRequestBody
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCreateBody)).Decode(&body); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeError(w, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body too large")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", "invalid json")
 		return
 	}
