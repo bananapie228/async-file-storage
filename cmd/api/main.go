@@ -45,6 +45,11 @@ func main() {
 		Addr: cfg.Port,
 		// Recovery outermost catches panics anywhere below; RequestID before Logging so log lines carry the ID.
 		Handler: httptransport.Recovery(httptransport.RequestID(httptransport.Logging(handler))),
+		// Slow or stalled clients must not hold connections open forever (Slowloris).
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		// No WriteTimeout: it would cut off slow clients mid-way through a large file download.
 	}
 
 	stop := make(chan os.Signal, 1)

@@ -3,6 +3,7 @@ package usecase_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -176,6 +177,44 @@ func TestServiceCreateRequest_RejectsNonHTTPURLs(t *testing.T) {
 		})
 		if !errors.Is(err, domain.ErrInvalidInput) {
 			t.Errorf("%q: got %v, want ErrInvalidInput", u, err)
+		}
+	}
+}
+
+func TestServiceCreateRequest_Limits(t *testing.T) {
+	urls := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("https://example.com/%d", i)
+		}
+		return out
+	}
+	cases := []struct {
+		name    string
+		urls    []string
+		timeout time.Duration
+		ok      bool
+	}{
+		{"max URLs", urls(usecase.MaxURLsPerRequest), time.Minute, true},
+		{"one URL too many", urls(usecase.MaxURLsPerRequest + 1), time.Minute, false},
+		{"max timeout", urls(1), usecase.MaxTimeout, true},
+		{"timeout too long", urls(1), usecase.MaxTimeout + time.Second, false},
+	}
+	for _, c := range cases {
+		created := false
+		repo := &mockRepo{createRequestFunc: func(ctx context.Context, urls []string) (int, error) {
+			created = true
+			return 1, nil
+		}}
+		downloader := &mockDownloader{startFunc: func(context.Context, int, []string, time.Duration) error { return nil }}
+
+		_, err := usecase.NewService(repo, downloader).CreateRequest(context.Background(), usecase.CreateRequestInput{URLs: c.urls, Timeout: c.timeout})
+
+		if c.ok && (err != nil || !created) {
+			t.Errorf("%s: got err %v (created=%v), want accepted", c.name, err, created)
+		}
+		if !c.ok && (!errors.Is(err, domain.ErrInvalidInput) || created) {
+			t.Errorf("%s: got err %v (created=%v), want ErrInvalidInput before creating anything", c.name, err, created)
 		}
 	}
 }
