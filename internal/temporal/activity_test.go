@@ -13,6 +13,10 @@ import (
 
 	"async-file-storage/internal/domain"
 	"async-file-storage/internal/temporal"
+
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/testsuite"
 )
 
 type savedFile struct {
@@ -311,5 +315,31 @@ func TestDownloadFiles_GuardedClientRefusesInternalAddresses(t *testing.T) {
 	}
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("internal server was reached %d times, want 0", n)
+	}
+}
+
+func TestDownloadFiles_HeartbeatsWhileDownloading(t *testing.T) {
+	defer temporal.SetHeartbeatInterval(20 * time.Millisecond)()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond) // a slow download, well past the heartbeat interval
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer srv.Close()
+
+	var heartbeats atomic.Int32
+	var env testsuite.WorkflowTestSuite
+	actEnv := env.NewTestActivityEnvironment()
+	actEnv.SetOnActivityHeartbeatListener(func(*activity.Info, converter.EncodedValues) { heartbeats.Add(1) })
+	acts := newActivities(newFakeStorage())
+	actEnv.RegisterActivity(acts)
+
+	if _, err := actEnv.ExecuteActivity(acts.DownloadFilesActivity, 1, []string{srv.URL}, 5*time.Second); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Without heartbeats Temporal notices a crashed worker only when StartToCloseTimeout runs out.
+	// The test environment lets through one heartbeat per 30s whatever the options, so expect one.
+	if n := heartbeats.Load(); n < 1 {
+		t.Fatalf("got no heartbeats during a 300ms download, want the activity to heartbeat while it waits")
 	}
 }

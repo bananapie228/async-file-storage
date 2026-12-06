@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
@@ -41,7 +42,10 @@ func (s *Service) CreateRequest(ctx context.Context, input CreateRequestInput) (
 	}
 
 	if err := s.downloader.StartDownload(ctx, requestID, input.URLs, input.Timeout); err != nil {
-		return CreateRequestOutput{}, fmt.Errorf("start download: %w", err)
+		// No workflow will finish this request, so it must not stay PROCESS. The client may
+		// have gone away (ctx canceled), and the row must be marked anyway.
+		markErr := s.repo.UpdateRequestStatus(context.WithoutCancel(ctx), requestID, domain.StatusError)
+		return CreateRequestOutput{}, errors.Join(fmt.Errorf("start download: %w", err), markErr)
 	}
 
 	return CreateRequestOutput{ID: requestID, Status: domain.StatusProcess}, nil

@@ -13,6 +13,9 @@ func DownloadWorkflow(ctx workflow.Context, requestID int, urls []string, timeou
 	// Define Activity options: timeout and retry policy
 	options := workflow.ActivityOptions{
 		StartToCloseTimeout: timeout + time.Minute,
+		// The activity heartbeats every heartbeatInterval; a worker that dies is retried after this,
+		// not after StartToCloseTimeout (up to an hour).
+		HeartbeatTimeout: 30 * time.Second,
 		RetryPolicy: &temporal.RetryPolicy{
 			InitialInterval:    time.Second,
 			BackoffCoefficient: 2.0,

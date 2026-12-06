@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"async-file-storage/internal/domain"
+
+	"go.temporal.io/sdk/activity"
 )
 
 // maxParallelDownloads caps concurrent HTTP downloads per request.
@@ -24,6 +26,10 @@ const MaxFileSize = 50 << 20 // 50 MiB
 
 // saveTimeout bounds each DB write; writes are not tied to the batch deadline.
 const saveTimeout = 10 * time.Second
+
+// heartbeatInterval is how often DownloadFilesActivity tells Temporal it is alive; it must stay
+// well under the workflow's HeartbeatTimeout. A var so tests can shorten it.
+var heartbeatInterval = 10 * time.Second
 
 type Activities struct {
 	repo   domain.Storage
@@ -69,6 +75,25 @@ func refuseNonPublic(network, address string, _ syscall.RawConn) error {
 // DownloadFilesActivity downloads urls in parallel and saves each result to the DB.
 // The timeout covers the whole batch: files not finished by then are marked TIMEOUT.
 func (a *Activities) DownloadFilesActivity(ctx context.Context, requestID int, urls []string, timeout time.Duration) ([]string, error) {
+	// Heartbeats let Temporal notice a crashed worker within HeartbeatTimeout, not StartToCloseTimeout.
+	// They use the activity's own ctx, so they continue through the final writes after the deadline.
+	stopHeartbeats := make(chan struct{})
+	defer close(stopHeartbeats)
+	if activity.IsActivity(ctx) { // false when called directly, as most tests do
+		ticker := time.NewTicker(heartbeatInterval)
+		go func(ctx context.Context) { // a parameter: ctx is reassigned to the batch deadline below
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					activity.RecordHeartbeat(ctx)
+				case <-stopHeartbeats:
+					return
+				}
+			}
+		}(ctx)
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
