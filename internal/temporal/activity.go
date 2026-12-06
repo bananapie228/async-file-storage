@@ -126,6 +126,13 @@ loop:
 	}
 	wg.Wait()
 
+	// Canceled, not past the deadline: only Temporal cancels ctx before we return (cancel is
+	// deferred), and it does so once it gave up on this attempt and retries it elsewhere.
+	// Any outcome written now could overwrite the retry's, so write none.
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, fmt.Errorf("attempt abandoned: %w", ctx.Err())
+	}
+
 	// ctx may be past its deadline, so the final writes get their own.
 	statusCtx, cancelStatus := context.WithTimeout(context.Background(), saveTimeout)
 	defer cancelStatus()
@@ -182,6 +189,9 @@ func (a *Activities) downloadOne(ctx context.Context, requestID int, url string)
 
 	data, downloadErr := downloadHelper(ctx, a.client, url)
 	if downloadErr != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return false, "" // attempt abandoned (see DownloadFilesActivity): leave the row to the retry
+		}
 		downloadErr = mapDownloadError(downloadErr)
 	}
 

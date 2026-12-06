@@ -343,3 +343,27 @@ func TestDownloadFiles_HeartbeatsWhileDownloading(t *testing.T) {
 		t.Fatalf("got no heartbeats during a 300ms download, want the activity to heartbeat while it waits")
 	}
 }
+
+func TestDownloadFiles_AbandonedAttemptWritesNoOutcome(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done() // still downloading when the attempt is abandoned
+	}))
+	defer srv.Close()
+	store := newFakeStorage()
+	// Temporal cancels the activity context when it has given up on this attempt (heartbeat
+	// timeout) and retries elsewhere; this attempt's outcome must not overwrite the retry's.
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	_, err := newActivities(store).DownloadFilesActivity(ctx, 1, []string{srv.URL}, 5*time.Second)
+
+	if err == nil {
+		t.Fatal("got nil error, want the cancellation returned")
+	}
+	if f, ok := store.file(srv.URL); ok {
+		t.Fatalf("file written as %+v, want nothing: the retry owns the outcome", f)
+	}
+	if store.requestStatus == domain.StatusDone {
+		t.Fatal("request marked DONE by an abandoned attempt while the retry is still running")
+	}
+}

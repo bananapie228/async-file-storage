@@ -14,6 +14,8 @@ import (
 const (
 	MaxURLsPerRequest = 100
 	MaxTimeout        = time.Hour
+
+	markFailedTimeout = 10 * time.Second
 )
 
 type Service struct {
@@ -43,8 +45,11 @@ func (s *Service) CreateRequest(ctx context.Context, input CreateRequestInput) (
 
 	if err := s.downloader.StartDownload(ctx, requestID, input.URLs, input.Timeout); err != nil {
 		// No workflow will finish this request, so it must not stay PROCESS. The client may
-		// have gone away (ctx canceled), and the row must be marked anyway.
-		markErr := s.repo.UpdateRequestStatus(context.WithoutCancel(ctx), requestID, domain.StatusError)
+		// have gone away (ctx canceled), and the row must be marked anyway. Only while PROCESS:
+		// the start may have reached Temporal despite the error, and its workflow may be DONE already.
+		markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markFailedTimeout)
+		defer cancel()
+		markErr := s.repo.FailProcessingRequest(markCtx, requestID)
 		return CreateRequestOutput{}, errors.Join(fmt.Errorf("start download: %w", err), markErr)
 	}
 

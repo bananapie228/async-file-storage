@@ -18,11 +18,15 @@ type mockRepo struct {
 	getFileFunc       func(ctx context.Context, requestID int, fileID int) error
 	files             []domain.FileInfo // returned by GetRequestStatus
 	file              *domain.FileEntry // returned by GetFile when set
-	status            domain.Status     // last status set by UpdateRequestStatus
+	failed            bool              // set by FailProcessingRequest
 }
 
-func (m *mockRepo) UpdateRequestStatus(ctx context.Context, id int, status domain.Status) error {
-	m.status = status
+func (m *mockRepo) FailProcessingRequest(ctx context.Context, id int) error {
+	// Mirror the real DB: a write on a canceled context fails.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.failed = true
 	return nil
 }
 
@@ -230,8 +234,11 @@ func TestServiceCreateRequest_FailedStartMarksRequestError(t *testing.T) {
 	downloader := &mockDownloader{startFunc: func(context.Context, int, []string, time.Duration) error {
 		return errors.New("temporal unavailable")
 	}}
+	// The client already went away: the request must still not be left PROCESS.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 
-	_, err := usecase.NewService(repo, downloader).CreateRequest(context.Background(), usecase.CreateRequestInput{
+	_, err := usecase.NewService(repo, downloader).CreateRequest(ctx, usecase.CreateRequestInput{
 		URLs:    []string{"https://example.com/a"},
 		Timeout: time.Minute,
 	})
@@ -239,7 +246,7 @@ func TestServiceCreateRequest_FailedStartMarksRequestError(t *testing.T) {
 	if err == nil {
 		t.Fatal("got nil error, want the start failure reported")
 	}
-	if repo.status != domain.StatusError {
-		t.Fatalf("request status: got %q, want ERROR: no workflow will ever finish it", repo.status)
+	if !repo.failed {
+		t.Fatal("request not marked ERROR: no workflow will ever finish it")
 	}
 }

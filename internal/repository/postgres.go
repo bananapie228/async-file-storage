@@ -104,6 +104,14 @@ func (r *PostgresRepository) UpdateRequestStatus(ctx context.Context, id int, st
 	return err
 }
 
+// FailProcessingRequest sets the request to ERROR unless it has already left PROCESS.
+func (r *PostgresRepository) FailProcessingRequest(ctx context.Context, id int) error {
+	_, err := r.db.ExecContext(ctx,
+		"UPDATE requests SET status = $1 WHERE id = $2 AND status = $3",
+		domain.StatusError, id, domain.StatusProcess)
+	return err
+}
+
 // UpdateFileStatus saves file data or records an error message.
 func (r *PostgresRepository) UpdateFileStatus(ctx context.Context, requestID int, url string, data []byte, downloadErr error) error {
 	var errMsg *string // NULL means the file has no error
