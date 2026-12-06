@@ -39,7 +39,9 @@ func DownloadWorkflow(ctx workflow.Context, requestID int, urls []string, timeou
 		logger.Error("Workflow failed", "Error", err)
 		// Without this the request would stay PROCESS forever. The DB being down is a likely
 		// cause of the failure, so keep retrying for a while instead of a fixed few attempts.
-		failCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		// Disconnected: if the workflow itself was canceled, ctx is too and nothing would run.
+		disconnected, _ := workflow.NewDisconnectedContext(ctx)
+		failCtx := workflow.WithActivityOptions(disconnected, workflow.ActivityOptions{
 			StartToCloseTimeout:    30 * time.Second,
 			ScheduleToCloseTimeout: time.Hour,
 			RetryPolicy:            &temporal.RetryPolicy{MaximumInterval: time.Minute},
