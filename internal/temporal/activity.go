@@ -50,7 +50,10 @@ func NewHTTPClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil // with a proxy the dialer would check the proxy, not the target
 	transport.DialContext = dialer.DialContext
-	return &http.Client{Timeout: 30 * time.Second, Transport: transport}
+	// A server that never starts answering frees its download slot. No overall client Timeout:
+	// a slow but progressing download may run until the request's own timeout.
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	return &http.Client{Transport: transport}
 }
 
 var (

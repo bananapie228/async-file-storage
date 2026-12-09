@@ -54,6 +54,13 @@ func NewPostgresRepository(dsn string) (*PostgresRepository, error) {
 		return nil, fmt.Errorf("failed to create files table: %w", err)
 	}
 
+	// Every file write and status read filters by request_id. Not (request_id, url): Postgres
+	// refuses index entries over ~2.7 KB, and URLs have no length limit.
+	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS files_request_id_idx ON files(request_id)`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to create files index: %w", err)
+	}
+
 	// Rows written before NULL meant "no error" stored '' for successful files.
 	if _, err = db.Exec(`UPDATE files SET error_msg = NULL WHERE error_msg = ''`); err != nil {
 		_ = db.Close()

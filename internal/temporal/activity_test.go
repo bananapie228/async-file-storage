@@ -152,7 +152,7 @@ func TestDownloadFiles_TimeoutMarksUnfinishedAndStartsNoMore(t *testing.T) {
 // newActivities uses a plain HTTP client: test servers listen on loopback, which the
 // worker's guarded client refuses.
 func newActivities(store domain.Storage) *temporal.Activities {
-	return temporal.NewActivities(store, &http.Client{Timeout: 30 * time.Second})
+	return temporal.NewActivities(store, &http.Client{})
 }
 
 func okServer(t *testing.T) *httptest.Server {
