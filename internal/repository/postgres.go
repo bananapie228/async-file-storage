@@ -127,9 +127,16 @@ func (r *PostgresRepository) UpdateFileStatus(ctx context.Context, requestID int
 		errMsg = &msg
 	}
 
+	// lib/pq stores a nil []byte as empty bytea, which would mark a failed file downloaded;
+	// pass an untyped nil for NULL. A real empty body is a non-nil empty slice.
+	var dataArg any
+	if data != nil {
+		dataArg = data
+	}
+
 	_, err := r.db.ExecContext(ctx,
 		"UPDATE files SET data = $1, error_msg = $2 WHERE request_id = $3 AND url = $4",
-		data, errMsg, requestID, url)
+		dataArg, errMsg, requestID, url)
 	return err
 }
 
@@ -150,7 +157,7 @@ func (r *PostgresRepository) GetRequestStatus(ctx context.Context, id int) (*dom
 	}
 
 	rows, err := r.db.QueryContext(ctx,
-		"SELECT id, request_id, url, error_msg, data IS NOT NULL FROM files WHERE request_id = $1", id,
+		"SELECT id, request_id, url, error_msg, data IS NOT NULL FROM files WHERE request_id = $1 ORDER BY id", id,
 	)
 	if err != nil {
 		return nil, nil, err

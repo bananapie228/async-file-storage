@@ -8,6 +8,19 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      # Throwaway database for the repository tests (same major version as docker-compose).
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
     steps:
       - uses: actions/checkout@v4
 
@@ -26,6 +39,8 @@ jobs:
         run: go vet ./...
 
       - name: go test -race
+        env:
+          TEST_DB_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
         run: go test -race ./...
 
       - name: Docker images build
